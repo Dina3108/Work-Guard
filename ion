@@ -1,0 +1,24 @@
+[0;1;32m●[0m docker.service - Docker Application Container Engine
+     Loaded: loaded (/lib/systemd/system/docker.service; enabled; vendor preset: enabled)
+     Active: [0;1;32mactive (running)[0m since Wed 2026-11-25 09:21:48 IST; 24min ago
+TriggeredBy: [0;1;32m●[0m docker.socket
+       Docs: https://docs.docker.com
+   Main PID: 126023 (dockerd)
+      Tasks: 32
+     Memory: 108.6M
+        CPU: 30.856s
+     CGroup: /system.slice/docker.service
+             ├─126023 /usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock
+             ├─153406 /usr/bin/docker-proxy -proto tcp -host-ip 0.0.0.0 -host-port 5432 -container-ip 172.18.0.2 -container-port 5432 -use-listen-fd
+             └─153413 /usr/bin/docker-proxy -proto tcp -host-ip :: -host-port 5432 -container-ip 172.18.0.2 -container-port 5432 -use-listen-fd
+
+Nov 25 09:41:45 Dinakar-Laptop dockerd[126023]: time="2026-11-25T09:41:45.380736182+05:30" level=info msg="sbJoin: gwep4 ''->'0c548a0a4cc6', gwep6 ''->''"
+Nov 25 09:41:45 Dinakar-Laptop dockerd[126023]: time="2026-11-25T09:41:45.973986344+05:30" level=info msg="detected 127.0.0.53 nameserver, assuming systemd-resolved, so using resolv.conf: /run/systemd/resolve/resolv.conf"
+Nov 25 09:41:46 Dinakar-Laptop dockerd[126023]: time="2026-11-25T09:41:46.081568115+05:30" level=info msg="sbJoin: gwep4 ''->'f9c801cc90e0', gwep6 ''->''"
+Nov 25 09:42:01 Dinakar-Laptop dockerd[126023]: time="2026-11-25T09:42:01.143055014+05:30" level=warning msg="forcibly turning on oci-mediatype mode for attestations" span="exporting to image" spanID=f0ec759c5be54b75 traceID=156516b5c43539362c69abd0814f451c
+Nov 25 09:42:41 Dinakar-Laptop dockerd[126023]: time="2026-11-25T09:42:41.260906994+05:30" level=warning msg="forcibly turning on oci-mediatype mode for attestations" span="exporting to image" spanID=6bcbde004e8581cf traceID=156516b5c43539362c69abd0814f451c
+Nov 25 09:43:14 Dinakar-Laptop dockerd[126023]: time="2026-11-25T09:43:14.687504384+05:30" level=info msg="image pulled" digest="sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4" remote="docker.io/library/eclipse-mosquitto:2" spanID=8d040e185add1ce0 traceID=6a2e0b51f1ce95e5601a36e593fd383d
+Nov 25 09:43:39 Dinakar-Laptop dockerd[126023]: time="2026-11-25T09:43:39.349139212+05:30" level=info msg="image pulled" digest="sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d" remote="docker.io/library/postgres:15-alpine" spanID=3bcefa5f31b82310 traceID=6a2e0b51f1ce95e5601a36e593fd383d
+Nov 25 09:43:40 Dinakar-Laptop dockerd[126023]: time="2026-11-25T09:43:40.536834076+05:30" level=info msg="sbJoin: gwep4 ''->'cd86070210f9', gwep6 ''->''" eid=cd86070210f9 ep=sdg-db-1 net=sdg_default nid=c8127295ddd3 spanID=389d1fb92302d8c8 traceID=6a2e0b51f1ce95e5601a36e593fd383d
+Nov 25 09:43:40 Dinakar-Laptop dockerd[126023]: time="2026-11-25T09:43:40.717341841+05:30" level=info msg="sbJoin: gwep4 ''->'52481aabeee2', gwep6 ''->''" eid=52481aabeee2 ep=sdg-mqtt-1 net=sdg_default nid=c8127295ddd3 spanID=38642a6f2757c068 traceID=6a2e0b51f1ce95e5601a36e593fd383d
+Nov 25 09:43:40 Dinakar-Laptop dockerd[126023]: time="2026-11-25T09:43:40.791922308+05:30" level=info msg="ignoring event" container=2c2ca7cbe6a680d64e33cf38e0f96959a8496cba2a38edf196b402541079d421 module=libcontainerd namespace=moby topic=/tasks/delete type="*events.TaskDelete"

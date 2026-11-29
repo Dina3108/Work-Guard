@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+scikit-learn
+pandas
+sqlalchemy
+psycopg2-binary
+python-multipart
+pydantic

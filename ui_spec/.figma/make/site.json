@@ -1,0 +1,10 @@
+{
+  "description": "Monitor workers, live locations, safety zones, machines, and alerts in one dashboard, helping workplace safety teams respond quickly to risks.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
