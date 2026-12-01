@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "133916896644",
+    "project_id": "work-guard-f54e7",
+    "storage_bucket": "work-guard-f54e7.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:133916896644:android:7817eabcd988c63c21c1d1",
+        "android_client_info": {
+          "package_name": "com.lucifer.exe"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBIArH54-PPR2evQDgTW7fsV63kJJ6ulEg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
+

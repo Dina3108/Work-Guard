@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WorkGuard • Remote Mobile GPS Sender</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0a141f;
+      color: #f8fafc;
+      display: flex;
+      min-height: 100vh;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      box-sizing: border-box;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: #101d2b;
+      border: 1px solid #24364a;
+      border-radius: 18px;
+      padding: 24px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 20px;
+      color: #f5bd00;
+    }
+    p.sub {
+      margin: 0 0 18px;
+      font-size: 13px;
+      color: #9eb0c2;
+      line-height: 1.45;
+    }
+    .status {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.06);
+      font-size: 13px;
+      margin-bottom: 16px;
+      color: #cbd5e1;
+    }
+    .status.live {
+      background: rgba(56, 167, 125, 0.18);
+      border: 1px solid #38a77d;
+      color: #69d0a8;
+    }
+    .status.err {
+      background: rgba(229, 78, 78, 0.18);
+      border: 1px solid #e54e4e;
+      color: #ff8a8a;
+    }
+    .coords {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .box {
+      background: #0b1622;
+      border: 1px solid #1e2f42;
+      border-radius: 10px;
+      padding: 12px;
+      text-align: center;
+    }
+    .box .label {
+      font-size: 11px;
+      color: #8a95a2;
+      letter-spacing: 1px;
+    }
+    .box .val {
+      margin-top: 4px;
+      font-size: 16px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+    button {
+      width: 100%;
+      padding: 14px;
+      border: none;
+      border-radius: 12px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      background: #38a77d;
+      color: #ffffff;
+    }
+    button.stop {
+      background: #e54e4e;
+    }
+    .note {
+      margin-top: 14px;
+      font-size: 11.5px;
+      color: #8a95a2;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>WorkGuard GPS Sender</h1>
+    <p class="sub">
+      Open this page on the <strong>other mobile phone</strong> to stream its live GPS
+      location to Firebase for the WorkGuard app.
+    </p>
+
+    <div id="status" class="status">Idle — tap Start Sharing Location</div>
+
+    <div class="coords">
+      <div class="box">
+        <div class="label">LATITUDE</div>
+        <div id="lat" class="val">--</div>
+      </div>
+      <div class="box">
+        <div class="label">LONGITUDE</div>
+        <div id="lon" class="val">--</div>
+      </div>
+    </div>
+
+    <button id="toggleBtn" onclick="toggleSharing()">Start Sharing Location</button>
+
+    <p class="note">
+      Note: Mobile browsers require <strong>HTTPS</strong> for GPS access. Keep this tab open while tracking.
+    </p>
+  </div>
+
+  <script>
+    const FIREBASE_LOC_URL =
+      "https://work-guard-f54e7-default-rtdb.firebaseio.com/Location/Worker_01.json";
+
+    let watchId = null;
+    let lastSent = 0;
+
+    function setStatus(text, cls) {
+      const el = document.getElementById("status");
+      el.textContent = text;
+      el.className = "status" + (cls ? " " + cls : "");
+    }
+
+    async function pushLocation(lat, lon, accuracy) {
+      const now = Date.now();
+      if (now - lastSent < 1500) return;
+      lastSent = now;
+      try {
+        const res = await fetch(FIREBASE_LOC_URL, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            lat: Number(lat.toFixed(6)),
+            lon: Number(lon.toFixed(6)),
+            accuracy: Math.round(accuracy || 0),
+            updated_at: new Date().toISOString()
+          })
+        });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        setStatus("Live • Sending GPS to Firebase", "live");
+      } catch (err) {
+        setStatus("Firebase error: " + err.message, "err");
+      }
+    }
+
+    function toggleSharing() {
+      const btn = document.getElementById("toggleBtn");
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+        btn.textContent = "Start Sharing Location";
+        btn.className = "";
+        setStatus("Stopped");
+        return;
+      }
+
+      if (!window.isSecureContext) {
+        setStatus("Blocked by browser: open this page via HTTPS (not file:// or Downloads).", "err");
+        btn.textContent = "Start Sharing Location";
+        btn.className = "";
+        return;
+      }
+
+      if (!navigator.geolocation) {
+        setStatus("Geolocation is not supported by this browser.", "err");
+        return;
+      }
+
+      setStatus("Requesting GPS permission...");
+      btn.textContent = "Stop Sharing Location";
+      btn.className = "stop";
+
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const { latitude, longitude, accuracy } = pos.coords;
+          document.getElementById("lat").textContent = latitude.toFixed(6);
+          document.getElementById("lon").textContent = longitude.toFixed(6);
+          pushLocation(latitude, longitude, accuracy);
+        },
+        (err) => {
+          setStatus("GPS Error: " + err.message, "err");
+        },
+        { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+      );
+    }
+  </script>
+</body>
+</html>
+

@@ -13,6 +13,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:socket_io_client/socket_io_client.dart' as IO;
+import 'services/firebase_telemetry_service.dart';
 
 // ==========================================
 // EMAILJS CONFIGURATION & OTP SERVICE
@@ -229,6 +230,40 @@ class AppDataProvider extends ChangeNotifier {
     }
   }
 
+  void setWorkerInOut(int index, bool isIn) {
+    if (index < 0 || index >= _workers.length) return;
+    _workers[index]['status'] = isIn ? 'On site' : 'Off site';
+    _workers[index]['tone'] = isIn ? 'green' : 'gray';
+    _workers[index]['network'] = isIn ? 'Connected' : 'Offline';
+    notifyListeners();
+  }
+
+  void ensureEnteredWorker({required String name, required String zone}) {
+    if (name.isEmpty || name == 'None') return;
+    final idx = _workers.indexWhere((w) => w['name']?.toString().toLowerCase() == name.toLowerCase());
+    if (idx >= 0) {
+      if (_workers[idx]['status'] == 'On site' && _workers[idx]['loc'] == zone) return;
+      _workers[idx]['loc'] = zone;
+      _workers[idx]['status'] = 'On site';
+      _workers[idx]['tone'] = 'green';
+      _workers[idx]['network'] = 'Connected';
+    } else {
+      _workers.insert(0, {
+        'id': 'W-${_workers.length + 1}',
+        'name': name,
+        'role': 'Operator',
+        'loc': zone,
+        'status': 'On site',
+        'tone': 'green',
+        'gas': 0.0,
+        'bat': 100,
+        'network': 'Connected',
+        'color': const Color(0xFF203756),
+      });
+    }
+    notifyListeners();
+  }
+
   // Machines CRUD
   void addMachine(Map<String, dynamic> machine) {
     _machines.add(machine);
@@ -240,6 +275,45 @@ class AppDataProvider extends ChangeNotifier {
       _machines[index] = updated;
       notifyListeners();
     }
+  }
+
+  void upsertLiveMachine1({
+    required double? temp,
+    required double? ambientTemp,
+    required int? gas,
+    required String machineStatus,
+  }) {
+    final mappedStatus = machineStatus.toLowerCase() == 'warning' || machineStatus.toLowerCase() == 'critical'
+        ? 'Service due'
+        : 'Running';
+    final idx = _machines.indexWhere((m) => m['id'] == 'M-1' || m['name'] == 'Machine 1');
+    if (idx >= 0) {
+      final existing = _machines[idx];
+      if (existing['temp'] == (temp ?? existing['temp']) &&
+          existing['ambient_temp'] == (ambientTemp ?? existing['ambient_temp']) &&
+          existing['gas'] == (gas ?? existing['gas']) &&
+          existing['status'] == mappedStatus) {
+        return;
+      }
+      _machines[idx]['temp'] = temp ?? existing['temp'];
+      _machines[idx]['ambient_temp'] = ambientTemp ?? existing['ambient_temp'];
+      _machines[idx]['gas'] = gas ?? existing['gas'];
+      _machines[idx]['status'] = mappedStatus;
+      _machines[idx]['isLive'] = true;
+    } else {
+      _machines.insert(0, {
+        'id': 'M-1',
+        'name': 'Machine 1',
+        'zone': 'Zone 1',
+        'status': mappedStatus,
+        'temp': temp ?? 0.0,
+        'ambient_temp': ambientTemp ?? 0.0,
+        'gas': gas ?? 0,
+        'load': 45.0,
+        'isLive': true,
+      });
+    }
+    notifyListeners();
   }
 
   void removeMachine(int index) {
@@ -463,6 +537,7 @@ class FactorySafeApp extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider(create: (_) => SocketProvider()),
+        ChangeNotifierProvider(create: (_) => FirebaseTelemetryProvider()),
         ChangeNotifierProvider(create: (_) => AppDataProvider()),
         ChangeNotifierProvider(create: (_) => AuthProvider()),
       ],
@@ -1661,6 +1736,132 @@ class WorkGuardShell extends StatefulWidget {
 class _WorkGuardShellState extends State<WorkGuardShell> {
   AppTab _currentTab = AppTab.dashboard;
   String _activeScreen = 'Dashboard'; // 'Dashboard', 'Workers', 'Live Tracking', 'Zones', 'Machines', 'Alerts'
+  bool _isShowingRfidPopup = false;
+
+  void _checkAndShowFullScreenRfidPopup(BuildContext context) {
+    final firebaseProvider = Provider.of<FirebaseTelemetryProvider>(context);
+    final pending = firebaseProvider.pendingRfidPopup;
+    if (pending == null || _isShowingRfidPopup) return;
+
+    firebaseProvider.clearPendingRfidPopup();
+    _isShowingRfidPopup = true;
+
+    final name = pending['name']?.toString() ?? 'Zayan';
+    final zone = pending['zone']?.toString() ?? 'Zone 1';
+    final uid = pending['uid']?.toString() ?? '49:9E:2E:06';
+    final access = pending['access']?.toString() ?? 'Granted';
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        _isShowingRfidPopup = false;
+        return;
+      }
+      Provider.of<AppDataProvider>(context, listen: false).ensureEnteredWorker(
+        name: name,
+        zone: zone,
+      );
+
+      SystemSound.play(SystemSoundType.alert);
+      HapticFeedback.mediumImpact();
+      const MethodChannel('com.example.factory_safe_app/buzzer')
+          .invokeMethod('playChime')
+          .catchError((_) {});
+
+      showGeneralDialog(
+        context: context,
+        barrierDismissible: true,
+        barrierLabel: 'RFID Tag Detected',
+        barrierColor: Colors.black.withOpacity(0.85),
+        transitionDuration: const Duration(milliseconds: 220),
+        pageBuilder: (ctx, anim1, anim2) {
+          return Scaffold(
+            backgroundColor: const Color(0xFF0A141F),
+            body: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Spacer(),
+                    Container(
+                      padding: const EdgeInsets.all(28),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF38A77D).withOpacity(0.16),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: const Color(0xFF38A77D), width: 2),
+                      ),
+                      child: const Icon(
+                        Icons.verified_user_rounded,
+                        color: Color(0xFF69D0A8),
+                        size: 72,
+                      ),
+                    ),
+                    const SizedBox(height: 28),
+                    const Text(
+                      'RFID TAG DETECTED',
+                      style: TextStyle(
+                        fontFamily: 'Manrope',
+                        color: Color(0xFF69D0A8),
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 2.0,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '$name entered $zone',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontFamily: 'Manrope',
+                        color: Colors.white,
+                        fontSize: 28,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        'UID: $uid  •  Access: $access',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 52,
+                      child: ElevatedButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF38A77D),
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        ),
+                        child: const Text(
+                          'Continue',
+                          style: TextStyle(fontFamily: 'Manrope', fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ).whenComplete(() {
+        _isShowingRfidPopup = false;
+      });
+    });
+  }
 
   void _navigateTo(String screen) {
     setState(() {
@@ -1814,6 +2015,7 @@ class _WorkGuardShellState extends State<WorkGuardShell> {
 
   @override
   Widget build(BuildContext context) {
+    _checkAndShowFullScreenRfidPopup(context);
     Widget bodyContent;
     switch (_activeScreen) {
       case 'Workers':
@@ -1837,7 +2039,14 @@ class _WorkGuardShellState extends State<WorkGuardShell> {
         break;
     }
 
-    return Scaffold(
+    return PopScope(
+      canPop: _activeScreen == 'Dashboard',
+      onPopInvoked: (didPop) {
+        if (!didPop && _activeScreen != 'Dashboard') {
+          _navigateTo('Dashboard');
+        }
+      },
+      child: Scaffold(
       appBar: PreferredSize(
         preferredSize: const Size.fromHeight(64),
         child: Container(
@@ -2032,6 +2241,7 @@ class _WorkGuardShellState extends State<WorkGuardShell> {
           );
         },
       ),
+    ),
     );
   }
 
@@ -2100,7 +2310,8 @@ class DashboardView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final socketProvider = Provider.of<SocketProvider>(context);
-    final payload = socketProvider.latestPayload;
+    final firebaseProvider = Provider.of<FirebaseTelemetryProvider>(context);
+    final payload = firebaseProvider.latestPayload ?? socketProvider.latestPayload;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
@@ -2351,50 +2562,315 @@ class DashboardView extends StatelessWidget {
             },
           ),
 
-          // Live Sensor Data Stream section (from DB / backend socket)
-          if (payload != null) ...[
-            const SizedBox(height: 18),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFF101D2B),
-                borderRadius: BorderRadius.circular(14),
-                boxShadow: [
-                  BoxShadow(color: Colors.black.withOpacity(0.1), blurRadius: 8, offset: const Offset(0, 3)),
-                ],
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+          // Live Sensor Data Stream section (Firebase Realtime Database / Backend Socket)
+          const SizedBox(height: 18),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFF101D2B),
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: [
+                BoxShadow(color: Colors.black.withOpacity(0.1), blurRadius: 8, offset: const Offset(0, 3)),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: firebaseProvider.isConnected
+                            ? const Color(0xFF38A77D)
+                            : (firebaseProvider.isConnecting
+                                ? const Color(0xFFF5BD00)
+                                : const Color(0xFFE54E4E)),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        firebaseProvider.isConfigured
+                            ? (firebaseProvider.isConnected
+                                ? 'FIREBASE LIVE TELEMETRY'
+                                : (firebaseProvider.isConnecting
+                                    ? 'CONNECTING TO FIREBASE...'
+                                    : 'FIREBASE DISCONNECTED'))
+                            : 'FIREBASE TELEMETRY SETUP',
+                        style: TextStyle(
+                          fontFamily: 'Manrope',
+                          color: firebaseProvider.isConnected
+                              ? const Color(0xFF69D0A8)
+                              : const Color(0xFFF5BD00),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 1.1,
+                        ),
+                      ),
+                    ),
+                    if (firebaseProvider.isConfigured)
+                      IconButton(
+                        tooltip: 'Refresh from Firebase',
+                        onPressed: () => firebaseProvider.fetchOnce(),
+                        icon: const Icon(Icons.refresh, color: Colors.white70, size: 18),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                      ),
+                    TextButton.icon(
+                      onPressed: () => _showFirebaseConfigDialog(context, firebaseProvider),
+                      icon: const Icon(Icons.settings_outlined, size: 15, color: Color(0xFFF5BD00)),
+                      label: Text(
+                        firebaseProvider.isConfigured ? 'Config' : 'Connect',
+                        style: const TextStyle(color: Color(0xFFF5BD00), fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                  ],
+                ),
+                if (payload != null) ...[
+                  const SizedBox(height: 8),
+                  if (payload['safety']?['sos'] == true ||
+                      (payload['safety']?['alert'] != null &&
+                          payload['safety']?['alert'] != 'None')) ...[
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE54E4E).withOpacity(0.22),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFE54E4E)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.sos_rounded, color: Color(0xFFFF7A7A), size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              payload['safety']?['sos'] == true
+                                  ? 'SOS EMERGENCY ALERT: ${payload['safety']?['alert'] ?? 'Help Required'}'
+                                  : 'ALERT: ${payload['safety']?['alert']}',
+                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   Row(
                     children: [
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: const BoxDecoration(color: Color(0xFF38A77D), shape: BoxShape.circle),
-                      ),
-                      const SizedBox(width: 8),
-                      const Text(
-                        'LIVE SENSOR TELEMETRY',
-                        style: TextStyle(fontFamily: 'Manrope', color: Color(0xFF69D0A8), fontSize: 11.5, fontWeight: FontWeight.bold, letterSpacing: 1.2),
+                      Text(
+                        'Machine 1',
+                        style: const TextStyle(color: Colors.white70, fontSize: 12.5, fontWeight: FontWeight.w600),
                       ),
                       const Spacer(),
-                      Text('Worker ${payload['worker_id'] ?? 'W-1'}', style: const TextStyle(color: Colors.white70, fontSize: 12.5)),
+                      if (firebaseProvider.lastUpdatedAt != null)
+                        Text(
+                          'Updated ${TimeOfDay.fromDateTime(firebaseProvider.lastUpdatedAt!).format(context)}',
+                          style: const TextStyle(color: Color(0xFF8A95A2), fontSize: 11),
+                        ),
                     ],
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
                     children: [
-                      _telemetryItem('TEMP', '${payload['sensors']?['temperature'] ?? '--'} °C', Icons.thermostat_outlined),
-                      _telemetryItem('GAS LEVEL', '${payload['sensors']?['gas_value'] ?? '--'} ppm', Icons.air_outlined),
-                      _telemetryItem('DISTANCE', '${payload['sensors']?['distance_cm'] ?? '--'} cm', Icons.straighten_outlined),
+                      _telemetryItem('OBJ TEMP', '${payload['sensors']?['temperature'] ?? '--'} °C', Icons.thermostat_outlined),
+                      _telemetryItem('GAS LEVEL', '${payload['sensors']?['gas_value'] ?? '--'}', Icons.air_outlined),
+                      payload['sensors']?['current'] != null
+                          ? _telemetryItem('CURRENT', '${payload['sensors']?['current']} A', Icons.bolt_outlined)
+                          : _telemetryItem(
+                              'AMB TEMP',
+                              '${payload['sensors']?['ambient_temperature'] ?? '--'} °C',
+                              Icons.device_thermostat_outlined,
+                            ),
                     ],
                   ),
+                  if (payload['sensors']?['distance_cm'] != null ||
+                      payload['sensors']?['heart_rate'] != null ||
+                      payload['sensors']?['battery'] != null) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        if (payload['sensors']?['distance_cm'] != null)
+                          _telemetryItem('DISTANCE', '${payload['sensors']?['distance_cm']} cm', Icons.straighten_outlined),
+                        if (payload['sensors']?['heart_rate'] != null)
+                          _telemetryItem('HEART RATE', '${payload['sensors']?['heart_rate']} bpm', Icons.favorite_outline),
+                        if (payload['sensors']?['battery'] != null)
+                          _telemetryItem('BATTERY', '${payload['sensors']?['battery']} %', Icons.battery_std_outlined),
+                      ],
+                    ),
+                  ],
+                ] else ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    firebaseProvider.lastError != null
+                        ? firebaseProvider.lastError!
+                        : (firebaseProvider.isConfigured
+                            ? 'Waiting for ESP32/Arduino data from Firebase...'
+                            : 'Tap Connect and paste your Firebase Realtime Database URL to stream live hardware sensor data.'),
+                    style: const TextStyle(color: Colors.white70, fontSize: 12.5, height: 1.35),
+                  ),
                 ],
-              ),
+              ],
             ),
-          ],
+          ),
+
+          // Separate List of Users and Zones (persists Entered state)
+          const SizedBox(height: 16),
+          Consumer<AppDataProvider>(
+            builder: (context, appData, _) {
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFFE2E7EB)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Users & Zones',
+                          style: TextStyle(
+                            fontFamily: 'Manrope',
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF162536),
+                          ),
+                        ),
+                        Text(
+                          '${appData.workers.where((w) => w['status'] == 'On site').length} Entered',
+                          style: const TextStyle(
+                            fontFamily: 'Manrope',
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF288366),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (appData.workers.isEmpty)
+                      const Text(
+                        'No users added yet. Add a worker in the Workers tab to manage IN/OUT status.',
+                        style: TextStyle(fontSize: 12.5, color: Color(0xFF788591)),
+                      )
+                    else
+                      ListView.separated(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        itemCount: appData.workers.length,
+                        separatorBuilder: (_, __) => const Divider(height: 14, color: Color(0xFFEAECF0)),
+                        itemBuilder: (ctx, idx) {
+                          final w = appData.workers[idx];
+                          final isIn = w['status'] == 'On site';
+                          return Row(
+                            children: [
+                              CircleAvatar(
+                                radius: 16,
+                                backgroundColor: isIn ? const Color(0xFF288366) : const Color(0xFF9AA4AD),
+                                child: Text(
+                                  (w['name'] as String? ?? 'W').substring(0, 1).toUpperCase(),
+                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      w['name'] as String? ?? 'Worker',
+                                      style: const TextStyle(
+                                        fontFamily: 'Manrope',
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13.5,
+                                        color: Color(0xFF162536),
+                                      ),
+                                    ),
+                                    Text(
+                                      '${w['loc'] ?? 'Zone 1'} • ${isIn ? 'Entered' : 'Out'}',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: isIn ? const Color(0xFF288366) : const Color(0xFF788591),
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Container(
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF2F4F7),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: const Color(0xFFDCE2E7)),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    GestureDetector(
+                                      onTap: () => appData.setWorkerInOut(idx, true),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                        decoration: BoxDecoration(
+                                          color: isIn ? const Color(0xFF288366) : Colors.transparent,
+                                          borderRadius: BorderRadius.circular(7),
+                                        ),
+                                        child: Text(
+                                          'IN',
+                                          style: TextStyle(
+                                            fontFamily: 'Manrope',
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                            color: isIn ? Colors.white : const Color(0xFF667085),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    GestureDetector(
+                                      onTap: () => appData.setWorkerInOut(idx, false),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                        decoration: BoxDecoration(
+                                          color: !isIn ? const Color(0xFF667085) : Colors.transparent,
+                                          borderRadius: BorderRadius.circular(7),
+                                        ),
+                                        child: Text(
+                                          'OUT',
+                                          style: TextStyle(
+                                            fontFamily: 'Manrope',
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                            color: !isIn ? Colors.white : const Color(0xFF667085),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
 
           // Site Overview KPI Grid
           const SizedBox(height: 18),
@@ -2437,37 +2913,53 @@ class DashboardView extends StatelessWidget {
                     mainAxisSpacing: 10,
                     childAspectRatio: isWide ? 2.2 : 1.8,
                     children: [
-                      KpiCard(
-                        icon: Icons.people_alt,
-                        label: 'On site',
-                        value: '${appData.workers.length}',
-                        meta: '$activeWorkersCount active now',
-                        iconColor: const Color(0xFF9B7400),
-                        iconBg: const Color(0xFFFFF4C9),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => onNavigate('Workers'),
+                        child: KpiCard(
+                          icon: Icons.people_alt,
+                          label: 'On site',
+                          value: '${appData.workers.length}',
+                          meta: '$activeWorkersCount active now',
+                          iconColor: const Color(0xFF9B7400),
+                          iconBg: const Color(0xFFFFF4C9),
+                        ),
                       ),
-                      KpiCard(
-                        icon: Icons.precision_manufacturing,
-                        label: 'Machines',
-                        value: '${appData.machines.length}',
-                        meta: '$runningMachinesCount running',
-                        iconColor: const Color(0xFF288366),
-                        iconBg: const Color(0xFFE5F5EF),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => onNavigate('Machines'),
+                        child: KpiCard(
+                          icon: Icons.precision_manufacturing,
+                          label: 'Machines',
+                          value: '${appData.machines.length}',
+                          meta: '$runningMachinesCount running',
+                          iconColor: const Color(0xFF288366),
+                          iconBg: const Color(0xFFE5F5EF),
+                        ),
                       ),
-                      KpiCard(
-                        icon: Icons.layers,
-                        label: 'Active zones',
-                        value: '${appData.zones.length}',
-                        meta: '${appData.zones.where((z) => z['status'] == 'Active').length} active',
-                        iconColor: const Color(0xFF9B7400),
-                        iconBg: const Color(0xFFFFF4C9),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => onNavigate('Zones'),
+                        child: KpiCard(
+                          icon: Icons.layers,
+                          label: 'Active zones',
+                          value: '${appData.zones.length}',
+                          meta: '${appData.zones.where((z) => z['status'] == 'Active').length} active',
+                          iconColor: const Color(0xFF9B7400),
+                          iconBg: const Color(0xFFFFF4C9),
+                        ),
                       ),
-                      KpiCard(
-                        icon: Icons.warning_amber_rounded,
-                        label: 'Open alerts',
-                        value: '$highGasAlerts',
-                        meta: highGasAlerts > 0 ? '$highGasAlerts gas warning' : 'Normal',
-                        iconColor: const Color(0xFFD34C4C),
-                        iconBg: const Color(0xFFFDECEC),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => onNavigate('Alerts'),
+                        child: KpiCard(
+                          icon: Icons.warning_amber_rounded,
+                          label: 'Open alerts',
+                          value: '$highGasAlerts',
+                          meta: highGasAlerts > 0 ? '$highGasAlerts gas warning' : 'Normal',
+                          iconColor: const Color(0xFFD34C4C),
+                          iconBg: const Color(0xFFFDECEC),
+                        ),
                       ),
                     ],
                   );
@@ -2679,6 +3171,83 @@ class DashboardView extends StatelessWidget {
                 ),
               );
             },
+          ),
+        ],
+      ),
+    );
+  }
+
+  static void _showFirebaseConfigDialog(
+    BuildContext context,
+    FirebaseTelemetryProvider firebaseProvider,
+  ) {
+    final urlCtrl = TextEditingController(text: firebaseProvider.databaseUrl);
+    final pathCtrl = TextEditingController(text: firebaseProvider.nodePath);
+    final authCtrl = TextEditingController(text: firebaseProvider.authToken);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Firebase Realtime Database', style: TextStyle(fontFamily: 'Manrope', fontWeight: FontWeight.bold)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Enter your Firebase RTDB URL so the app can fetch live Arduino telemetry pushed from the hardware laptop.',
+                style: TextStyle(fontSize: 12.5, color: Color(0xFF5A6572)),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: urlCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Database URL',
+                  hintText: 'https://your-project-default-rtdb.firebaseio.com',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: pathCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Node Path (leave blank for root)',
+                  hintText: 'Leave blank for Workers/Machine/Safety',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: authCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Database Secret / Auth Token (Optional)',
+                  hintText: 'Leave blank if test mode rules are enabled',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              firebaseProvider.configure(
+                databaseUrl: urlCtrl.text,
+                nodePath: pathCtrl.text,
+                authToken: authCtrl.text,
+              );
+              Navigator.of(ctx).pop();
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF101D2B),
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Save & Connect'),
           ),
         ],
       ),
@@ -3188,18 +3757,29 @@ class _WorkersViewState extends State<WorkersView> {
   Widget build(BuildContext context) {
     final appData = Provider.of<AppDataProvider>(context);
     final socketProvider = Provider.of<SocketProvider>(context);
-    final payload = socketProvider.latestPayload;
+    final firebaseProvider = Provider.of<FirebaseTelemetryProvider>(context);
+    final payload = firebaseProvider.latestPayload ?? socketProvider.latestPayload;
 
-    // Apply real-time payload if worker ID matches
+    // Apply real-time payload safely after build if worker ID matches
     if (payload != null && payload['worker_id'] != null) {
       final wId = payload['worker_id'].toString();
       final sensors = payload['sensors'] as Map<String, dynamic>?;
+      final rfid = payload['rfid'] as Map<String, dynamic>?;
       if (sensors != null) {
-        appData.updateWorkerTelemetry(
-          wId,
-          gas: sensors['gas_value'] != null ? (sensors['gas_value'] as num).toDouble() : null,
-          battery: sensors['battery'] != null ? (sensors['battery'] as num).toInt() : null,
-        );
+        final newGas = sensors['gas_value'] != null ? (sensors['gas_value'] as num).toDouble() : null;
+        final newBat = sensors['battery'] != null ? (sensors['battery'] as num).toInt() : null;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          appData.updateWorkerTelemetry(wId, gas: newGas, battery: newBat);
+        });
+      }
+      if (rfid != null && rfid['present'] == true) {
+        final wName = (rfid['name'] ?? 'Zayan').toString();
+        final wZone = (rfid['zone'] ?? 'Zone 1').toString();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          appData.ensureEnteredWorker(name: wName, zone: wZone);
+        });
       }
     }
 
@@ -3261,6 +3841,90 @@ class _WorkersViewState extends State<WorkersView> {
             ),
           ),
           const SizedBox(height: 16),
+          // Live RFID Reader Status (Workers section only)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFF101D2B),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: payload?['rfid']?['present'] == true
+                    ? const Color(0xFF38A77D)
+                    : const Color(0xFF334155),
+                width: 1.2,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.nfc_rounded,
+                      color: payload?['rfid']?['present'] == true
+                          ? const Color(0xFF69D0A8)
+                          : const Color(0xFF94A3B8),
+                      size: 18,
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'RFID READER STATUS',
+                      style: TextStyle(
+                        fontFamily: 'Manrope',
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1.0,
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      tooltip: 'Refresh RFID status',
+                      onPressed: () => firebaseProvider.fetchOnce(),
+                      icon: const Icon(Icons.refresh, color: Colors.white70, size: 17),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: payload?['rfid']?['present'] == true
+                            ? const Color(0xFF38A77D).withOpacity(0.22)
+                            : Colors.white.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        payload?['rfid']?['present'] == true
+                            ? 'Yes • ${payload?['rfid']?['zone'] ?? 'Zone 1'} Entered'
+                            : 'No',
+                        style: TextStyle(
+                          color: payload?['rfid']?['present'] == true
+                              ? const Color(0xFF69D0A8)
+                              : Colors.white70,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (payload?['rfid']?['present'] == true)
+                  Text(
+                    '${payload?['rfid']?['name']} entered ${payload?['rfid']?['zone'] ?? 'Zone 1'}  •  UID: ${payload?['rfid']?['uid']}  •  Access: ${payload?['rfid']?['access']}',
+                    style: const TextStyle(color: Colors.white70, fontSize: 12.5),
+                  )
+                else
+                  const Text(
+                    'No RFID tag detected near the reader.',
+                    style: TextStyle(color: Color(0xFF9EB0C2), fontSize: 12.5),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
 
           // Worker Sensor Cards or Empty State
           if (filteredWorkers.isEmpty)
@@ -3387,6 +4051,57 @@ class _WorkersViewState extends State<WorkersView> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text('${w['role']} · ${w['loc']}', style: const TextStyle(fontFamily: 'Manrope', fontSize: 12.5, color: Color(0xFF788591))),
+                                ],
+                              ),
+                            ),
+                            // Manual In / Out toggle per worker
+                            Container(
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF2F4F7),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: const Color(0xFFDCE2E7)),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  GestureDetector(
+                                    onTap: () => appData.setWorkerInOut(realIndex, true),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: w['status'] == 'On site' ? const Color(0xFF288366) : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(7),
+                                      ),
+                                      child: Text(
+                                        'IN',
+                                        style: TextStyle(
+                                          fontFamily: 'Manrope',
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: w['status'] == 'On site' ? Colors.white : const Color(0xFF667085),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  GestureDetector(
+                                    onTap: () => appData.setWorkerInOut(realIndex, false),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: w['status'] != 'On site' ? const Color(0xFF667085) : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(7),
+                                      ),
+                                      child: Text(
+                                        'OUT',
+                                        style: TextStyle(
+                                          fontFamily: 'Manrope',
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: w['status'] != 'On site' ? Colors.white : const Color(0xFF667085),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ],
                               ),
                             ),
@@ -3768,6 +4483,9 @@ class _LiveTrackingViewState extends State<LiveTrackingView> {
       _positionStream = Geolocator.getPositionStream(locationSettings: locationSettings).listen(
         (Position pos) {
           if (!mounted) return;
+          if (Provider.of<FirebaseTelemetryProvider>(context, listen: false).remoteLocation != null) {
+            return;
+          }
           final hadPosition = _currentPosition != null;
           final newPos = LatLng(pos.latitude, pos.longitude);
           setState(() {
@@ -4138,6 +4856,31 @@ class _LiveTrackingViewState extends State<LiveTrackingView> {
 
   @override
   Widget build(BuildContext context) {
+    final firebaseProvider = Provider.of<FirebaseTelemetryProvider>(context);
+    final remoteLoc = firebaseProvider.remoteLocation;
+    if (remoteLoc != null) {
+      final remotePos = LatLng(
+        (remoteLoc['lat'] as num).toDouble(),
+        (remoteLoc['lon'] as num).toDouble(),
+      );
+      if (_currentPosition == null ||
+          (_currentPosition!.latitude - remotePos.latitude).abs() > 1e-6 ||
+          (_currentPosition!.longitude - remotePos.longitude).abs() > 1e-6) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          setState(() {
+            _currentPosition = remotePos;
+            _isLoadingLocation = false;
+            _locationAddress = 'Remote Mobile: ${remotePos.latitude.toStringAsFixed(5)}, ${remotePos.longitude.toStringAsFixed(5)}';
+          });
+          if (_showOsm) {
+            _mapController.move(remotePos, 16.5);
+          }
+          _checkHazardGeofence();
+        });
+      }
+    }
+
     final currentPos = _currentPosition ?? const LatLng(11.0102, 76.9701);
     final appData = Provider.of<AppDataProvider>(context);
 
@@ -5268,6 +6011,26 @@ class _MachinesViewState extends State<MachinesView> {
   @override
   Widget build(BuildContext context) {
     final appData = Provider.of<AppDataProvider>(context);
+    final firebaseProvider = Provider.of<FirebaseTelemetryProvider>(context);
+    final payload = firebaseProvider.latestPayload;
+
+    if (payload != null && payload['sensors'] is Map) {
+      final sensors = Map<String, dynamic>.from(payload['sensors'] as Map);
+      final liveTemp = (sensors['temperature'] as num?)?.toDouble();
+      final liveAmb = (sensors['ambient_temperature'] as num?)?.toDouble();
+      final liveGas = (sensors['gas_value'] as num?)?.toInt();
+      final liveStatus = (sensors['machine_status'] ?? 'Normal').toString();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        appData.upsertLiveMachine1(
+          temp: liveTemp,
+          ambientTemp: liveAmb,
+          gas: liveGas,
+          machineStatus: liveStatus,
+        );
+      });
+    }
+
     final machines = appData.machines;
 
     final runningCount = machines.where((m) => m['status'] == 'Running').length;
@@ -5317,6 +6080,82 @@ class _MachinesViewState extends State<MachinesView> {
             ],
           ),
           const SizedBox(height: 16),
+          if (payload != null && payload['sensors'] is Map) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFF101D2B),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: (payload['sensors']?['machine_status']?.toString().toLowerCase() == 'warning')
+                      ? const Color(0xFFE54E4E)
+                      : const Color(0xFF38A77D),
+                  width: 1.2,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.precision_manufacturing_rounded, color: Color(0xFFF5BD00), size: 18),
+                      const SizedBox(width: 8),
+                      const Text(
+                        'Machine 1 • Live Hardware',
+                        style: TextStyle(fontFamily: 'Manrope', color: Colors.white, fontSize: 14.5, fontWeight: FontWeight.bold),
+                      ),
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: (payload['sensors']?['machine_status']?.toString().toLowerCase() == 'warning')
+                              ? const Color(0xFFE54E4E).withOpacity(0.22)
+                              : const Color(0xFF38A77D).withOpacity(0.22),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '${payload['sensors']?['machine_status'] ?? 'Normal'}',
+                          style: TextStyle(
+                            color: (payload['sensors']?['machine_status']?.toString().toLowerCase() == 'warning')
+                                ? const Color(0xFFFF7A7A)
+                                : const Color(0xFF69D0A8),
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      Column(
+                        children: [
+                          Text('${payload['sensors']?['temperature'] ?? '--'} °C', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+                          const Text('OBJ TEMP', style: TextStyle(color: Color(0xFF8A95A2), fontSize: 10.5)),
+                        ],
+                      ),
+                      Column(
+                        children: [
+                          Text('${payload['sensors']?['ambient_temperature'] ?? '--'} °C', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+                          const Text('AMB TEMP', style: TextStyle(color: Color(0xFF8A95A2), fontSize: 10.5)),
+                        ],
+                      ),
+                      Column(
+                        children: [
+                          Text('${payload['sensors']?['gas_value'] ?? '--'}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+                          const Text('GAS LEVEL', style: TextStyle(color: Color(0xFF8A95A2), fontSize: 10.5)),
+                        ],
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
           if (machines.isEmpty)
             Container(
               width: double.infinity,

@@ -44,9 +44,24 @@ class MainActivity : FlutterActivity() {
                         stopBuzzer()
                         result.success(true)
                     }
+                    "playChime" -> {
+                        playChime()
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun playChime() {
+        try {
+            if (toneGenerator == null) {
+                toneGenerator = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+            }
+            toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP2, 250)
+            triggerShortVibration()
+        } catch (_: Exception) {
+        }
     }
 
     private fun startBuzzer() {
