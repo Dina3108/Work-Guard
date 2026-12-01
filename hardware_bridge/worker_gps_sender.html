@@ -191,18 +191,33 @@
       btn.textContent = "Stop Sharing Location";
       btn.className = "stop";
 
-      watchId = navigator.geolocation.watchPosition(
-        (pos) => {
-          const { latitude, longitude, accuracy } = pos.coords;
-          document.getElementById("lat").textContent = latitude.toFixed(6);
-          document.getElementById("lon").textContent = longitude.toFixed(6);
-          pushLocation(latitude, longitude, accuracy);
-        },
-        (err) => {
-          setStatus("GPS Error: " + err.message, "err");
-        },
-        { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
-      );
+      function startWatch(highAccuracy) {
+        watchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            const { latitude, longitude, accuracy } = pos.coords;
+            document.getElementById("lat").textContent = latitude.toFixed(6);
+            document.getElementById("lon").textContent = longitude.toFixed(6);
+            pushLocation(latitude, longitude, accuracy);
+          },
+          (err) => {
+            if (err.code === 1) {
+              setStatus(
+                "Permission denied: open in Chrome (not WhatsApp), tap the icon left of URL → Permissions → Location → Allow, and turn Phone GPS ON.",
+                "err"
+              );
+            } else if (highAccuracy && (err.code === 2 || err.code === 3)) {
+              setStatus("High-accuracy GPS timed out; switching to Wi-Fi/Network location...");
+              navigator.geolocation.clearWatch(watchId);
+              startWatch(false);
+            } else {
+              setStatus("GPS Error (" + err.code + "): " + err.message, "err");
+            }
+          },
+          { enableHighAccuracy: highAccuracy, maximumAge: 5000, timeout: 20000 }
+        );
+      }
+
+      startWatch(true);
     }
   </script>
 </body>
